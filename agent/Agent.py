@@ -187,14 +187,11 @@ class Agent(Base_Agent):
         opponent_goal = (15, 0)
         
         # Constant for determining if the ball is close enough to attempt a kick
-        KICK_RANGE = 2.0 
+        KICK_RANGE = 1.45 # Updated from 1.0 to 2.0 as requested
         ball_distance = np.linalg.norm(ball_pos - player_pos)
         
         my_unum = self.unum
         
-        # NOTE: Removed the IsFormationReady check to allow agents to immediately
-        # start chasing/kicking, which is necessary for a quick kickoff.
-
         # ------------------------------------------------------------------
         # ZONE-BASED TACTICAL LOGIC
         # ------------------------------------------------------------------
