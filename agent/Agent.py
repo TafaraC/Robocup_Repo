@@ -30,8 +30,7 @@ class Agent(Base_Agent):
         self.fat_proxy_cmd = "" if is_fat_proxy else None
         self.fat_proxy_walk = np.zeros(3) # filtered walk parameters for fat proxy
         
-        # Tactic-specific variable to prevent double-touch
-        self.last_toucher_unum = 0 
+        # NOTE: Double-touch prevention variable (self.last_toucher_unum) has been removed.
         self.init_pos = ([-14,0],[-9,-5],[-9,0],[-9,5],[-5,-5],[-5,0],[-5,5],[-1,-6],[-1,-2.5],[-1,2.25],[-1,6])[self.unum-1] # initial formation
 
 
@@ -74,9 +73,6 @@ class Agent(Base_Agent):
         self.behavior.execute("Walk", target_2d, True, orientation, is_orientation_absolute, distance_to_final_target) # Args: target, is_target_abs, ori, is_ori_abs, distance
 
 
-
-
-
     def kick(self, kick_direction=None, kick_distance=None, abort=False, enable_pass_command=False):
         '''
         Walk to ball and kick
@@ -97,7 +93,8 @@ class Agent(Base_Agent):
 
     def kickTarget(self, strategyData, mypos_2d=(0,0),target_2d=(0,0), abort=False, enable_pass_command=False):
         '''
-        Walk to ball and kick
+        Walk to ball and kick to a specific target.
+        The kick power is max/controlled by the Basic_Kick behavior itself.
         '''
 
         # Calculate the vector from the current position to the target position
@@ -106,10 +103,10 @@ class Agent(Base_Agent):
         # Calculate the distance (magnitude of the vector)
         kick_distance = np.linalg.norm(vector_to_target)
         
-        # Calculate the direction (angle) in radians
+        # Calculate the direction (angle)
         direction_radians = np.arctan2(vector_to_target[1], vector_to_target[0])
         
-        # Convert direction to degrees for easier interpretation (optional)
+        # Convert direction to degrees
         kick_direction = np.degrees(direction_radians)
 
 
@@ -120,8 +117,7 @@ class Agent(Base_Agent):
         self.kick_distance = self.kick_distance if kick_distance is None else self.kick_distance
 
         if self.fat_proxy_cmd is None: # normal behavior
-            # The player claims Agent.last_toucher_unum
-            self.last_toucher_unum = self.unum
+            # REMOVED: self.last_toucher_unum update for double-touch prevention.
             # Basic_Kick is executed (Assumed to be Max Power Kick)
             return self.behavior.execute("Basic_Kick", self.kick_direction, abort) # Basic_Kick has no kick distance control
         else: # fat proxy behavior
@@ -143,7 +139,6 @@ class Agent(Base_Agent):
             self.state = 0 if behavior.execute("Get_Up") else 1
         else:
             # Execute the tactical skill logic regardless of play mode (M_BEFORE_KICKOFF etc.)
-            # The player will immediately try to chase and kick the ball based on the zone-based strategy.
             self.select_skill(strategyData) 
 
         #--------------------------------------- 3. Broadcast
@@ -157,17 +152,13 @@ class Agent(Base_Agent):
             self.fat_proxy_cmd = ""
 
 
-
-        
-
     def select_skill(self,strategyData):
         #--------------------------------------- 2. Decide action
         drawer = self.world.draw
         path_draw_options = self.path_manager.draw_options
 
-
         #------------------------------------------------------
-        #Role Assignment - Calculate desired positions for drawing and movement fallback
+        # Role Assignment (Kept for compatibility/drawing, but the custom logic below takes precedence)
         if strategyData.active_player_unum == strategyData.robot_model.unum: # I am the active player 
             drawer.annotation((0,10.5), "Role Assignment Phase" , drawer.Color.yellow, "status")
         else:
@@ -187,129 +178,65 @@ class Agent(Base_Agent):
         opponent_goal = (15, 0)
         
         # Constant for determining if the ball is close enough to attempt a kick
-        KICK_RANGE = 1.45 # Updated from 1.0 to 2.0 as requested
+        KICK_RANGE = 1.45 # Distance check for initiating a kick
         ball_distance = np.linalg.norm(ball_pos - player_pos)
         
         my_unum = self.unum
         
         # ------------------------------------------------------------------
-        # ZONE-BASED TACTICAL LOGIC
+        # HYBRID TACTICAL LOGIC (Opportunistic Kick / Anti-Bunching Chase)
         # ------------------------------------------------------------------
         
-        # Zone Boundaries (for a field spanning -15 to 15 on X)
-        X_MID1 = -5.0 # Boundary Zone 1/2
-        X_MID2 = 5.0  # Boundary Zone 2/3
+        # 1. Opportunistic KICK Check (Applies to ALL players)
+        # If ANY player is in range, they take the shot immediately,
+        # overriding all other tactical roles.
+        if ball_distance < KICK_RANGE:
+            drawer.annotation((0,10.5), f"P{my_unum}: IMMEDIATE SHOOTER - KICK/SHOOT" , drawer.Color.red, "status")
+            print(f"AGENT {my_unum}: POS=({player_pos[0]:.2f}, {player_pos[1]:.2f}) | ACTION: KICK MAX POWER to GOAL {opponent_goal[0]}, {opponent_goal[1]}")
+            return self.kickTarget(strategyData, strategyData.mypos, opponent_goal)
 
-        # Determine which zone the ball is in
-        ball_x = ball_pos[0]
-        ball_zone = 0
-        if ball_x < X_MID1:
-            ball_zone = 1 # Our Goal Third (X < -5)
-        elif ball_x < X_MID2:
-            ball_zone = 2 # Middle Third (-5 <= X < 5)
-        else:
-            ball_zone = 3 # Opponent Goal Third (X >= 5)
-            
+        # 2. Positional Role Assignment (Only for players NOT in kick range)
+
+        # Calculate distances and identify the two closest players
+        distances_to_ball = [ (idx + 1, dist) 
+                              for idx, dist in enumerate(strategyData.teammates_ball_sq_dist[:5]) 
+                              if dist is not None ] 
+
+        # Sort by squared distance (ascending) to find the closest unums
+        sorted_distances = sorted(distances_to_ball, key=lambda x: x[1])
         
-        # --- PLAYER 1 (Goalie/Deep Defender) ---
-        if my_unum == 1:
-            if ball_zone == 1:
-                # Ball in Zone 1: Chase the ball, kick when close
-                if ball_distance < KICK_RANGE:
-                    drawer.annotation((0,10.5), "P1: Z1 KICK & CLEAR" , drawer.Color.red, "status")
-                    print(f"AGENT 1: POS=({player_pos[0]:.2f}, {player_pos[1]:.2f}) | ACTION: KICK to GOAL ({opponent_goal[0]}, {opponent_goal[1]})")
-                    return self.kickTarget(strategyData, strategyData.mypos, opponent_goal)
-                else:
-                    drawer.annotation((0,10.5), "P1: Z1 CHASE" , drawer.Color.orange, "status")
-                    # Always face the opponent goal (orientation 0 degrees) while chasing
-                    print(f"AGENT 1: POS=({player_pos[0]:.2f}, {player_pos[1]:.2f}) | ACTION: MOVE to BALL {ball_pos[0]:.2f}, {ball_pos[1]:.2f}")
-                    return self.move(ball_pos, orientation=0, is_orientation_absolute=True)
-            else:
-                # Ball not in Zone 1: Stay on goal line (-15, y) and face opponent goal
-                # We normalize the player's current Y coordinate to stay on the line
-                goal_line_pos = (-15.0, player_pos[1]) 
-                drawer.annotation((0,10.5), "P1: GOAL LINE DEFENSE" , drawer.Color.blue, "status")
-                # Face the opponent goal (orientation 0 degrees)
-                print(f"AGENT 1: POS=({player_pos[0]:.2f}, {player_pos[1]:.2f}) | ACTION: MOVE to GOAL LINE {goal_line_pos[0]:.2f}, {goal_line_pos[1]:.2f}")
-                return self.move(goal_line_pos, orientation=0, is_orientation_absolute=True)
+        # Get the unums of the two closest players
+        closest_chasers_unums = [unum for unum, dist in sorted_distances[:2]]
 
-        # --- PLAYERS 2 & 3 (Midfielders/Support) ---
-        elif my_unum in [2, 3]:
-            if ball_zone in [1, 2]:
-                # Ball in Zone 1 or 2: Chase ball, kick to Zone 3 player (pass) or clear
-                
-                # 1. Determine the target for the kick/pass
-                closest_target_pos = None
-                min_dist = float('inf')
-                
-                # Check players 4 and 5 (the strikers in Zone 3)
-                for unum_index in [3, 4]: 
-                    potential_pos = strategyData.teammate_positions[unum_index]
-                    # Check if the position exists and is past the X_MID2 line (in Zone 3 or beyond)
-                    if potential_pos is not None and potential_pos[0] >= X_MID2:
-                        dist = np.linalg.norm(potential_pos - ball_pos)
-                        if dist < min_dist:
-                            min_dist = dist
-                            closest_target_pos = potential_pos
-                            
-                # Fallback: If no Zone 3 player is found, kick to the opponent goal
-                target_pos = opponent_goal
-                if closest_target_pos is not None:
-                    target_pos = closest_target_pos
+        # The two closest players are now the 'Chase' assignment for approaching the ball
+        eligible_chasers = closest_chasers_unums
+        
+        # 3. Decision - Am I one of the two closest? (If not in kick range)
+        if my_unum in eligible_chasers:
+            # --- CHASER ROLE: Chase the ball ---
+            drawer.annotation((0,10.5), f"P{my_unum}: CHASER - CHASE BALL" , drawer.Color.orange, "status")
+            print(f"AGENT {my_unum}: POS=({player_pos[0]:.2f}, {player_pos[1]:.2f}) | ACTION: MOVE to BALL {ball_pos[0]:.2f}, {ball_pos[1]:.2f}")
+            # Move to the ball, always facing the opponent goal (0 degrees)
+            return self.move(ball_pos, orientation=0, is_orientation_absolute=True)
 
-                # 2. Execute Move or Kick based on proximity
-                if ball_distance < KICK_RANGE:
-                    drawer.line(strategyData.mypos, target_pos, 2,drawer.Color.red,"pass line")
-                    drawer.annotation((0,10.5), f"P{my_unum}: Z1/2 KICK & PASS" , drawer.Color.red, "status")
-                    print(f"AGENT {my_unum}: POS=({player_pos[0]:.2f}, {player_pos[1]:.2f}) | ACTION: KICK to PASS TARGET {target_pos[0]:.2f}, {target_pos[1]:.2f}")
-                    return self.kickTarget(strategyData, strategyData.mypos, target_pos)
-                else:
-                    # Move to Ball
-                    drawer.annotation((0,10.5), f"P{my_unum}: Z1/2 CHASE & PREP PASS" , drawer.Color.orange, "status")
-                    # Calculate orientation to face the pass target while chasing
-                    orientation_to_target = M.vector_angle(target_pos - player_pos)
-                    print(f"AGENT {my_unum}: POS=({player_pos[0]:.2f}, {player_pos[1]:.2f}) | ACTION: MOVE to BALL {ball_pos[0]:.2f}, {ball_pos[1]:.2f}")
-                    return self.move(ball_pos, orientation=orientation_to_target, is_orientation_absolute=True)
-
-            else:
-                # Ball is in Zone 3: Stay on boundary of Zone 1 and 2 (X=-5) and face opponent goal
-                boundary_pos = (-5.0, player_pos[1])
-                drawer.annotation((0,10.5), f"P{my_unum}: Z1/2 COVER" , drawer.Color.blue, "status")
-                # Face the opponent goal (orientation 0 degrees)
-                print(f"AGENT {my_unum}: POS=({player_pos[0]:.2f}, {player_pos[1]:.2f}) | ACTION: MOVE to MIDFIELD COVER {boundary_pos[0]:.2f}, {boundary_pos[1]:.2f}")
-                return self.move(boundary_pos, orientation=0, is_orientation_absolute=True)
-
-        # --- PLAYERS 4 & 5 (Strikers/Attackers) ---
-        elif my_unum in [4, 5]:
-            # Strikers chase the ball if it is in Zone 2 or 3 (aggressive midfield press)
-            if ball_zone in [2, 3]:
-                # 1. Execute Move or Kick based on proximity
-                if ball_distance < KICK_RANGE:
-                    # Execute Kick: Go to ball and kick to opponent goal
-                    drawer.annotation((0,10.5), f"P{my_unum}: Z2/Z3 KICK & SHOOT" , drawer.Color.red, "status")
-                    print(f"AGENT {my_unum}: POS=({player_pos[0]:.2f}, {player_pos[1]:.2f}) | ACTION: KICK to GOAL ({opponent_goal[0]}, {opponent_goal[1]})")
-                    return self.kickTarget(strategyData, strategyData.mypos, opponent_goal)
-                else:
-                    # Move to Ball: If not close enough, aggressively move to the ball
-                    drawer.annotation((0,10.5), f"P{my_unum}: Z2/Z3 CHASE" , drawer.Color.orange, "status")
-                    # Move to the ball's position, facing the opponent goal
-                    print(f"AGENT {my_unum}: POS=({player_pos[0]:.2f}, {player_pos[1]:.2f}) | ACTION: MOVE to BALL {ball_pos[0]:.2f}, {ball_pos[1]:.2f}")
-                    return self.move(ball_pos, orientation=0, is_orientation_absolute=True)
-            else:
-                # Ball is in Zone 1 (Deep Defense): Hold position on the attacking boundary
-                boundary_pos = (5.0, player_pos[1])
-                drawer.annotation((0,10.5), f"P{my_unum}: Z3 ATTACK HOLD" , drawer.Color.blue, "status")
-                # Face the opponent goal (orientation 0 degrees)
-                print(f"AGENT {my_unum}: POS=({player_pos[0]:.2f}, {player_pos[1]:.2f}) | ACTION: MOVE to ATTACK HOLD {boundary_pos[0]:.2f}, {boundary_pos[1]:.2f}")
-                return self.move(boundary_pos, orientation=0, is_orientation_absolute=True)
-
-        # --- Fallback for any other case ---
         else:
-            drawer.annotation((0,10.5), f"P{my_unum}: UNKNOWN ROLE - MOVE TO FORMATION" , drawer.Color.blue, "status")
-            print(f"AGENT {my_unum}: POS=({player_pos[0]:.2f}, {player_pos[1]:.2f}) | ACTION: MOVE to FALLBACK FORMATION {strategyData.my_desired_position[0]:.2f}, {strategyData.my_desired_position[1]:.2f}")
-            return self.move(strategyData.my_desired_position, orientation=strategyData.my_desried_orientation)
+            # --- SUPPORT ROLE: Retreat to Formation and Face Ball ---
+            
+            # Target position is the player's predefined initial formation position
+            retreat_pos = self.init_pos
+            
+            # Orientation: Face the ball's absolute position
+            vector_to_ball = ball_pos - player_pos
+            orientation_to_ball = M.vector_angle(vector_to_ball)
+            
+            # Only the SUPPORT status is needed now
+            status_text = "SUPPORT - RETREAT TO FORMATION" 
 
-    
+            drawer.annotation((0,10.5), f"P{my_unum}: {status_text}" , drawer.Color.blue, "status")
+            print(f"AGENT {my_unum}: POS=({player_pos[0]:.2f}, {player_pos[1]:.2f}) | ACTION: MOVE to FORMATION {retreat_pos[0]:.2f}, {retreat_pos[1]:.2f} (Facing Ball)")
+            
+            # Move to formation position, facing the ball
+            return self.move(retreat_pos, orientation=orientation_to_ball, is_orientation_absolute=True)
 
     #--------------------------------------- Fat proxy auxiliary methods
 
